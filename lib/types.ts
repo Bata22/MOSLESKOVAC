@@ -53,6 +53,13 @@ export interface Match {
   home_sets?: number
   away_sets?: number
   set_scores?: SetScore[] | null   // rezultat po setovima (kolona JSONB)
+  // službena lica (lib/sluzbenaLica.ts)
+  sudija1?: string | null
+  sudija2?: string | null
+  zapisnicar?: string | null
+  delegat?: string | null
+  linijski1?: string | null
+  linijski2?: string | null
   status: MatchStatus
   round?: string
   redni_broj?: string
