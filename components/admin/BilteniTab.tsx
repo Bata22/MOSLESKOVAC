@@ -1,19 +1,22 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { SEASONS } from '@/lib/types'
 import {
-  ArrowDown, ArrowUp, ChevronDown, Download, Edit2, ExternalLink, FileText, Plus, Printer, RefreshCw, Save, Trash2, Upload, X,
+  ArrowDown, ArrowUp, ChevronDown, Download, Edit2, ExternalLink, FileText, Plus, Printer, RefreshCw, RotateCcw, Save, Trash2, Upload, X,
 } from 'lucide-react'
 import {
   BiltenDocument, BILTEN_DOC_CSS, COLS, LOGO_SRC,
-  catLabel, fmtIssued, fmtPeriod, koef, parseSnapshot, pdfName,
-  type MatchKey, type MatchRow, type NumKey, type Row, type Section, type Selection, type Snapshot,
+  catLabel, fmtIssued, fmtPeriod, koef, opisRasporeda, parseSnapshot, pdfName,
+  type MatchKey, type MatchRow, type NumKey, type Row, type ScheduleKey, type ScheduleRow,
+  type Section, type Selection, type Snapshot,
 } from '@/components/bilten/BiltenDocument'
 import KategorijeIzbor, { poRedu } from './KategorijeIzbor'
 import { compareStandings } from '@/lib/standings'
 import { formatSetova } from '@/lib/setovi'
+import { formatLica } from '@/lib/sluzbenaLica'
+import { dodajDane, isoDan, predlogRasporeda, razvrstajUtakmice } from '@/lib/biltenPodaci'
 
 /* ══════════════════════════════════════════
    POMOĆNE FUNKCIJE (samo za admin)
@@ -22,16 +25,16 @@ import { formatSetova } from '@/lib/setovi'
 let seq = 0
 const uid = () => `r${Date.now().toString(36)}${(seq++).toString(36)}`
 
-// Poslednji izbor kategorija se pamti u browseru (bilten se obično pravi za iste kategorije)
+// Poslednji izbor kategorija i opcija se pamti u browseru (bilten se obično pravi isto)
 const KAT_KEY = 'mosl-bilten-kategorije'
+const OPCIJE_KEY = 'mosl-bilten-opcije'
 
-const pad = (n: number) => String(n).padStart(2, '0')
-const isoDan = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const danas = () => isoDan(new Date())
 
 const reciKategorija = (n: number) => (n >= 2 && n <= 4 ? 'kategorije' : 'kategorija')
 
 // Opis biltena u listi, npr. "Seniori, Kadeti — Sezona 2026/2027 — 01.11.–07.11.2026."
-const autoOpis = (s: Selection) => [
+const autoOpis = (s: Pick<Selection, 'categories' | 'season' | 'kolo' | 'dateFrom' | 'dateTo'>) => [
   s.categories.length <= 3 ? s.categories.map(catLabel).join(', ') : `${s.categories.length} ${reciKategorija(s.categories.length)}`,
   `Sezona ${s.season}`,
   s.kolo ? `${s.kolo}. kolo` : '',
@@ -40,7 +43,10 @@ const autoOpis = (s: Selection) => [
 
 // Ključ izbora — kad se razlikuje od učitanog, podaci u editoru su zastareli
 const selKey = (s: Selection, saPraznim: boolean) =>
-  JSON.stringify([poRedu(s.categories), s.season, s.kolo.trim(), s.dateFrom, s.dateTo, saPraznim])
+  JSON.stringify([
+    poRedu(s.categories), s.season, s.kolo.trim(), s.dateFrom, s.dateTo, saPraznim,
+    s.saRasporedom, s.saRasporedom ? [s.rKolo.trim(), s.rFrom, s.rTo] : null, s.saOdlozenim,
+  ])
 
 // Isti redosled kao u TABELA: pobede → bodovi → set koef → poen koef
 const sortStandings = (list: any[]) =>
@@ -65,10 +71,16 @@ const toMatchRow = (m: any): MatchRow => ({
   sets: formatSetova(m.set_scores),
 })
 
-const poKoluIDatumu = (a: any, b: any) =>
-  (Number(a.round) || 0) - (Number(b.round) || 0) ||
-  String(a.match_date ?? '').localeCompare(String(b.match_date ?? '')) ||
-  String(a.match_time ?? '').localeCompare(String(b.match_time ?? ''))
+const toScheduleRow = (m: any): ScheduleRow => ({
+  uid: uid(),
+  round: m.round != null ? String(m.round) : '',
+  date: m.match_date ?? '',
+  time: m.match_time ? String(m.match_time).slice(0, 5) : '',
+  venue: m.venue ?? '',
+  home: m.home_team?.name ?? '—',
+  away: m.away_team?.name ?? '—',
+  lica: formatLica(m),
+})
 
 function explainError(e: any) {
   const m = String(e?.message ?? e ?? '')
@@ -96,6 +108,7 @@ async function logoReady() {
 }
 
 type Msg = { kind: 'ok' | 'err' | 'info'; text: string }
+type PlanKey = 'raspored' | 'odlozene'
 
 /* ══════════════════════════════════════════
    BILTENI TAB
@@ -115,6 +128,13 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [saPraznim, setSaPraznim] = useState(false)
+  // raspored (zakazane) i odložene
+  const [saRasporedom, setSaRasporedom] = useState(true)
+  const [rKolo, setRKolo] = useState('')
+  const [rFrom, setRFrom] = useState('')
+  const [rTo, setRTo] = useState('')
+  const [rAuto, setRAuto] = useState(true) // raspored prati predlog dok ga admin ne promeni
+  const [saOdlozenim, setSaOdlozenim] = useState(true)
 
   // Generator — učitani podaci
   const [loadedFor, setLoadedFor] = useState<Selection | null>(null)
@@ -122,6 +142,7 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
   const [sections, setSections] = useState<Section[]>([])
   const [otvorene, setOtvorene] = useState<Record<string, boolean>>({})
   const [newPage, setNewPage] = useState(false)
+  const [showLica, setShowLica] = useState(true)
   const [title, setTitle] = useState('')
   const [opis, setOpis] = useState('')
   const [note, setNote] = useState('')
@@ -141,6 +162,14 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
   const [mounted, setMounted] = useState(false)
   const [printSnap, setPrintSnap] = useState<Snapshot | null>(null)
 
+  // Zapamćene opcije za raspored i odložene (podrazumevano: obe uključene)
+  function ucitajOpcije() {
+    let o: any = {}
+    try { o = JSON.parse(localStorage.getItem(OPCIJE_KEY) || '{}') } catch {}
+    setSaRasporedom(typeof o?.saRasporedom === 'boolean' ? o.saRasporedom : true)
+    setSaOdlozenim(typeof o?.saOdlozenim === 'boolean' ? o.saOdlozenim : true)
+  }
+
   useEffect(() => {
     setMounted(true)
     new Image().src = LOGO_SRC // učitaj logo unapred, da bude spreman za štampu
@@ -148,9 +177,17 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
       const v = JSON.parse(localStorage.getItem(KAT_KEY) || '[]')
       if (Array.isArray(v)) setCategories(poRedu(v.filter((x: unknown) => typeof x === 'string')))
     } catch {}
+    ucitajOpcije()
   }, [])
   useEffect(() => { fetchBilteni() }, [])
   useEffect(() => { if (aktivnaSezona && !loadedFor) setSeason(aktivnaSezona) }, [aktivnaSezona])
+
+  // Predlog rasporeda prati kolo/period rezultata (dok ga admin ručno ne promeni)
+  useEffect(() => {
+    if (!rAuto) return
+    const p = predlogRasporeda(kolo, dateTo, danas())
+    setRKolo(p.rKolo); setRFrom(p.rFrom); setRTo(p.rTo)
+  }, [rAuto, kolo, dateTo])
 
   async function fetchBilteni() {
     const { data, error } = await supabase.from('bilteni').select('*').order('created_at', { ascending: false })
@@ -166,22 +203,28 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
     try { localStorage.setItem(KAT_KEY, JSON.stringify(v)) } catch {}
   }
 
-  // "7 dana": od izabranog datuma Od sedam dana unapred; bez Od — poslednjih 7 dana (do danas)
+  function zapamtiOpcije(o: { saRasporedom?: boolean; saOdlozenim?: boolean }) {
+    try {
+      const cur = JSON.parse(localStorage.getItem(OPCIJE_KEY) || '{}')
+      localStorage.setItem(OPCIJE_KEY, JSON.stringify({ ...cur, ...o }))
+    } catch {}
+  }
+
+  // "7 dana" (rezultati): od izabranog datuma Od sedam dana unapred; bez Od — poslednjih 7 dana (do danas)
   function sedamDana() {
-    if (dateFrom) {
-      const d = new Date(`${dateFrom}T00:00:00`)
-      d.setDate(d.getDate() + 6)
-      setDateTo(isoDan(d))
-    } else {
-      const danas = new Date()
-      const od = new Date()
-      od.setDate(danas.getDate() - 6)
-      setDateFrom(isoDan(od)); setDateTo(isoDan(danas))
-    }
+    if (dateFrom) setDateTo(dodajDane(dateFrom, 6))
+    else { setDateFrom(dodajDane(danas(), -6)); setDateTo(danas()) }
+  }
+
+  // "7 dana" (raspored): od izabranog datuma Od sedam dana unapred; bez Od — narednih 7 dana od danas
+  function sedamDanaRaspored() {
+    setRAuto(false)
+    if (rFrom) setRTo(dodajDane(rFrom, 6))
+    else { setRFrom(danas()); setRTo(dodajDane(danas(), 6)) }
   }
 
   function resetEditor() {
-    setSections([]); setLoadedFor(null); setLoadedKey(''); setOtvorene({}); setNewPage(false)
+    setSections([]); setLoadedFor(null); setLoadedKey(''); setOtvorene({}); setNewPage(false); setShowLica(true)
     setTitle(''); setOpis(''); setNote(''); setIssued('')
     setCurrentId(null); setDirty(false); setMsg(null)
   }
@@ -189,6 +232,8 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
   function newBilten() {
     if (genOpen && dirty && !confirm('Imaš nesačuvane izmene u biltenu. Odbaciti ih?')) return
     resetEditor()
+    ucitajOpcije()
+    setRAuto(true)
     setUpOpen(false)
     setGenOpen(true)
   }
@@ -200,21 +245,23 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
 
   async function loadData() {
     if (!categories.length) { setMsg({ kind: 'err', text: 'Označi bar jednu kategoriju.' }); return }
-    if (dateFrom && dateTo && dateFrom > dateTo) { setMsg({ kind: 'err', text: 'Datum „Od“ je posle datuma „Do“.' }); return }
+    if (dateFrom && dateTo && dateFrom > dateTo) { setMsg({ kind: 'err', text: 'Rezultati: datum „Od“ je posle datuma „Do“.' }); return }
+    if (saRasporedom && rFrom && rTo && rFrom > rTo) { setMsg({ kind: 'err', text: 'Raspored: datum „Od“ je posle datuma „Do“.' }); return }
     if (dirty && !confirm('Učitavanje iz baze zameniće podatke koje si ručno izmenio. Nastaviti?')) return
     setLoadingData(true); setMsg(null)
-    const k = kolo.trim()
     const cats = poRedu(categories)
-
-    // Utakmice se učitavaju posebno za svaku kategoriju (bez rizika od limita od 1000 redova)
-    const utakmice = (c: string) => {
-      let q = supabase.from('matches')
-        .select('*, home_team:teams!matches_home_team_id_fkey(name), away_team:teams!matches_away_team_id_fkey(name)')
-        .eq('category', c).eq('season', season).eq('status', 'finished')
-      if (dateFrom) q = q.gte('match_date', dateFrom)
-      if (dateTo) q = q.lte('match_date', dateTo)
-      return q.order('match_date', { ascending: true })
+    const sel: Selection = {
+      categories: cats, season, kolo: kolo.trim(), dateFrom, dateTo,
+      saRasporedom, rKolo: saRasporedom ? rKolo.trim() : '', rFrom: saRasporedom ? rFrom : '', rTo: saRasporedom ? rTo : '',
+      saOdlozenim,
     }
+
+    // Sve utakmice kategorije u sezoni (posebno za svaku kategoriju — bez rizika od limita od 1000 redova),
+    // pa se dele na rezultate, raspored i odložene
+    const utakmice = (c: string) => supabase.from('matches')
+      .select('*, home_team:teams!matches_home_team_id_fkey(name), away_team:teams!matches_away_team_id_fkey(name)')
+      .eq('category', c).eq('season', season)
+      .order('match_date', { ascending: true })
     const [s, ...ms] = await Promise.all([
       supabase.from('standings').select('*, team:teams(name)').eq('season', season).in('category', cats),
       ...cats.map(utakmice),
@@ -223,32 +270,36 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
     const err = s.error ?? ms.find((r: any) => r.error)?.error
     if (err) { setMsg({ kind: 'err', text: 'Greška pri učitavanju: ' + err.message }); return }
 
-    const filtrirano = !!(k || dateFrom || dateTo)
+    const filtrirano = !!(sel.kolo || dateFrom || dateTo)
     const secs: Section[] = []
     const preskocene: string[] = []
     cats.forEach((c, i) => {
       const st = (s.data ?? []).filter((x: any) => x.category === c)
-      let mm: any[] = ms[i].data ?? []
-      if (k) mm = mm.filter(x => String(x.round ?? '').trim() === k)
-      mm = [...mm].sort(poKoluIDatumu)
-      if ((!st.length && !mm.length) || (filtrirano && !mm.length && !saPraznim)) {
+      const { rezultati, raspored, odlozene } = razvrstajUtakmice<any>(ms[i].data ?? [], sel)
+      const ima = rezultati.length + raspored.length + odlozene.length > 0
+      if ((!st.length && !ima) || (filtrirano && !ima && !saPraznim)) {
         preskocene.push(catLabel(c))
         return
       }
-      secs.push({ uid: uid(), category: c, standings: sortStandings(st).map(toRow), matches: mm.map(toMatchRow) })
+      secs.push({
+        uid: uid(), category: c,
+        standings: sortStandings(st).map(toRow),
+        matches: rezultati.map(toMatchRow),
+        raspored: raspored.map(toScheduleRow),
+        odlozene: odlozene.map(toScheduleRow),
+      })
     })
 
-    const sel: Selection = { categories: cats, season, kolo: k, dateFrom, dateTo }
     setSections(secs)
     setOtvorene({})
     setLoadedFor(sel)
     setLoadedKey(selKey(sel, saPraznim))
     setDirty(false)
-    const filter = [k ? `${k}. kolo` : '', fmtPeriod(dateFrom, dateTo)].filter(Boolean).join(', ')
+    const filter = [sel.kolo ? `${sel.kolo}. kolo` : '', fmtPeriod(dateFrom, dateTo)].filter(Boolean).join(', ')
     if (!secs.length)
       setMsg({ kind: 'err', text: `Nema podataka za izabrane kategorije (sezona ${season}${filter ? `, ${filter}` : ''}).` })
     else if (preskocene.length)
-      setMsg({ kind: 'info', text: `Preskočeno (${filtrirano ? 'nema utakmica u izabranom kolu/periodu' : 'nema podataka'}): ${preskocene.join(', ')}.` })
+      setMsg({ kind: 'info', text: `Preskočeno (${filtrirano ? 'nema utakmica za bilten u izabranom kolu/periodu' : 'nema podataka'}): ${preskocene.join(', ')}.` })
   }
 
   /* ── generator: izmene po kategorijama ── */
@@ -288,6 +339,14 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
     updSection(si, s => ({ ...s, matches: s.matches.filter((_, j) => j !== i) }))
   }
 
+  function setPlanVal(si: number, lista: PlanKey, i: number, key: ScheduleKey, val: string) {
+    updSection(si, s => ({ ...s, [lista]: s[lista].map((r, j) => (j === i ? { ...r, [key]: val } : r)) }))
+  }
+
+  function removePlan(si: number, lista: PlanKey, i: number) {
+    updSection(si, s => ({ ...s, [lista]: s[lista].filter((_, j) => j !== i) }))
+  }
+
   function moveSection(si: number, d: -1 | 1) {
     setSections(ss => {
       const j = si + d
@@ -318,9 +377,12 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
       v: 2,
       season: loadedFor.season, kolo: loadedFor.kolo,
       dateFrom: loadedFor.dateFrom, dateTo: loadedFor.dateTo,
+      saRasporedom: loadedFor.saRasporedom, rKolo: loadedFor.rKolo, rFrom: loadedFor.rFrom, rTo: loadedFor.rTo,
+      saOdlozenim: loadedFor.saOdlozenim,
       title: title.trim(), note: note.trim(),
       issued: issued || new Date().toISOString(),
       newPage: newPage && sections.length > 1,
+      showLica,
       sections,
     }
   }
@@ -377,18 +439,26 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
     const sel: Selection = {
       categories: cats, season: snap.season || season,
       kolo: snap.kolo, dateFrom: snap.dateFrom, dateTo: snap.dateTo,
+      saRasporedom: snap.saRasporedom, rKolo: snap.rKolo, rFrom: snap.rFrom, rTo: snap.rTo,
+      saOdlozenim: snap.saOdlozenim,
     }
     setCategories(cats); setSeason(sel.season); setKolo(sel.kolo)
     setDateFrom(sel.dateFrom); setDateTo(sel.dateTo); setSaPraznim(false)
+    // Raspored ostaje kakav je bio u biltenu (bez automatskog predloga)
+    setRAuto(false); setSaRasporedom(sel.saRasporedom); setRKolo(sel.rKolo); setRFrom(sel.rFrom); setRTo(sel.rTo)
+    setSaOdlozenim(sel.saOdlozenim)
     setLoadedFor(sel); setLoadedKey(selKey(sel, false))
     setSections(snap.sections.map(s => ({
       ...s,
       uid: s.uid || uid(),
       standings: s.standings.map(r => ({ ...r, uid: r.uid || uid() })),
       matches: s.matches.map(m => ({ ...m, uid: m.uid || uid(), sets: m.sets ?? '' })),
+      raspored: s.raspored.map(r => ({ ...r, uid: r.uid || uid() })),
+      odlozene: s.odlozene.map(r => ({ ...r, uid: r.uid || uid() })),
     })))
     setOtvorene({})
     setNewPage(snap.newPage)
+    setShowLica(snap.showLica)
     setTitle(snap.title || b.naziv || '')
     setOpis(b.opis ?? '')
     setNote(snap.note ?? '')
@@ -440,10 +510,16 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
   /* ── render ── */
 
   const filterAktivan = !!(kolo.trim() || dateFrom || dateTo)
-  const stale = !!loadedFor && loadedKey !== selKey({ categories, season, kolo, dateFrom, dateTo }, saPraznim)
+  const stale = !!loadedFor && loadedKey !== selKey(
+    { categories, season, kolo, dateFrom, dateTo, saRasporedom, rKolo, rFrom, rTo, saOdlozenim }, saPraznim)
   const naslovRezultata = loadedFor
     ? (loadedFor.kolo ? `${loadedFor.kolo}. KOLO` : fmtPeriod(loadedFor.dateFrom, loadedFor.dateTo) || 'SVA KOLA')
     : ''
+  const naslovRasporeda = loadedFor ? (opisRasporeda(loadedFor).toUpperCase() || 'SVE ZAKAZANE') : ''
+  const imaLicaUBiltenu = sections.some(s => [...s.raspored, ...s.odlozene].some(r => r.lica.trim()))
+  const opisPredloga = kolo.trim() && Number.isFinite(parseInt(kolo, 10))
+    ? 'sledeće kolo posle rezultata'
+    : dateTo ? '7 dana posle perioda rezultata' : 'narednih 7 dana od danas'
 
   const cellNum = 'w-14 bg-[#003f8a]/40 border border-white/10 rounded text-center text-white text-xs px-1 py-1 focus:outline-none focus:border-[#f5c518]'
   const cellText = 'w-full min-w-[140px] bg-[#003f8a]/40 border border-white/10 rounded text-white text-xs px-2 py-1 focus:outline-none focus:border-[#f5c518]'
@@ -455,8 +531,76 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
     info: 'text-blue-200 border-blue-400/30 bg-blue-400/10',
   }
 
+  // Zakazane ili odložene utakmice jedne kategorije (editor)
+  function renderPlan(sec: Section, si: number, lista: PlanKey, naslov: string, prazno: string) {
+    const rows = sec[lista]
+    return (
+      <>
+        <h4 className="font-display text-base text-[#f5c518] tracking-wider mt-5 mb-2">{naslov}</h4>
+        <div className="overflow-x-auto rounded-xl border border-white/10">
+          <table className="w-full min-w-[900px] text-xs">
+            <thead>
+              <tr className="bg-[#002d63]/80">
+                {['Kolo', 'Datum', 'Vreme', 'Domaćin', 'Gost', 'Hala', ''].map(h => (
+                  <th key={h} className="px-2 py-2 text-blue-300 font-bold text-left">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 && (
+                <tr><td colSpan={7} className="px-4 py-6 text-center text-blue-500">{prazno}</td></tr>
+              )}
+              {rows.map((r, i) => (
+                <Fragment key={r.uid}>
+                  <tr className="border-t border-white/5">
+                    <td className="px-1 pt-1">
+                      <input className={`${cellNum} !w-12`} value={r.round} onChange={e => setPlanVal(si, lista, i, 'round', e.target.value)} />
+                    </td>
+                    <td className="px-1 pt-1">
+                      <input type="date" className={`${cellText} !min-w-[130px]`} value={r.date} onChange={e => setPlanVal(si, lista, i, 'date', e.target.value)} />
+                    </td>
+                    <td className="px-1 pt-1">
+                      <input className={`${cellNum} !w-16`} placeholder="—" value={r.time} onChange={e => setPlanVal(si, lista, i, 'time', e.target.value)} />
+                    </td>
+                    <td className="px-1 pt-1">
+                      <input className={cellText} value={r.home} onChange={e => setPlanVal(si, lista, i, 'home', e.target.value)} />
+                    </td>
+                    <td className="px-1 pt-1">
+                      <input className={cellText} value={r.away} onChange={e => setPlanVal(si, lista, i, 'away', e.target.value)} />
+                    </td>
+                    <td className="px-1 pt-1">
+                      <input className={`${cellText} !min-w-[110px]`} value={r.venue} onChange={e => setPlanVal(si, lista, i, 'venue', e.target.value)} />
+                    </td>
+                    <td className="px-1 pt-1 text-right" rowSpan={2}>
+                      <button onClick={() => removePlan(si, lista, i)} className="p-1 rounded text-red-400 hover:text-red-300 hover:bg-white/5" title="Izbaci iz biltena">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-1 pb-1.5 pt-1 text-right text-[10px] text-blue-400 uppercase tracking-wider whitespace-nowrap align-middle">Lica</td>
+                    <td className="px-1 pb-1.5 pt-1" colSpan={5}>
+                      <input className={cellText} placeholder="Sudije: … · Zapisničar: … · Delegat: …" value={r.lica}
+                        onChange={e => setPlanVal(si, lista, i, 'lica', e.target.value)} />
+                    </td>
+                  </tr>
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    )
+  }
+
   function renderSection(sec: Section, si: number) {
     const otvorena = otvorene[sec.uid] ?? sections.length <= 2
+    const sadrzaj = [
+      `Tabela: ${sec.standings.length}`,
+      `Rezultati: ${sec.matches.length}`,
+      loadedFor?.saRasporedom || sec.raspored.length ? `Raspored: ${sec.raspored.length}` : '',
+      loadedFor?.saOdlozenim || sec.odlozene.length ? `Odložene: ${sec.odlozene.length}` : '',
+    ].filter(Boolean).join(' · ')
     return (
       <div key={sec.uid} className="mb-4 rounded-xl border border-white/10 overflow-hidden">
         <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#002d63]/70">
@@ -464,7 +608,7 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
             className="flex items-center gap-2 min-w-0 text-left" title={otvorena ? 'Sakrij' : 'Prikaži i uredi'}>
             <ChevronDown className={`w-4 h-4 shrink-0 text-blue-300 transition-transform ${otvorena ? '' : '-rotate-90'}`} />
             <span className="font-display text-lg text-[#f5c518] tracking-wider truncate">{catLabel(sec.category).toUpperCase()}</span>
-            <span className="text-xs text-blue-400 whitespace-nowrap">Tabela: {sec.standings.length} · Rezultati: {sec.matches.length}</span>
+            <span className="text-xs text-blue-400 truncate">{sadrzaj}</span>
           </button>
           <div className="flex items-center gap-0.5 shrink-0">
             <button onClick={() => moveSection(si, -1)} disabled={si === 0} className={iconBtn} title="Pomeri kategoriju gore">
@@ -587,6 +731,12 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
                 </tbody>
               </table>
             </div>
+
+            {/* Raspored i odložene */}
+            {(loadedFor?.saRasporedom || sec.raspored.length > 0) &&
+              renderPlan(sec, si, 'raspored', `RASPORED — ${naslovRasporeda}`, 'Nema zakazanih utakmica u izabranom kolu/periodu — raspored se neće štampati.')}
+            {(loadedFor?.saOdlozenim || sec.odlozene.length > 0) &&
+              renderPlan(sec, si, 'odlozene', 'ODLOŽENE UTAKMICE', 'Nema odloženih utakmica.')}
           </div>
         )}
       </div>
@@ -664,7 +814,7 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
             <KategorijeIzbor value={categories} onChange={changeCategories} />
           </div>
 
-          {/* 2. Sezona, kolo, period */}
+          {/* 2. Sezona i rezultati (kolo, period) */}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="label">Sezona</label>
@@ -673,12 +823,12 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
               </select>
             </div>
             <div>
-              <label className="label">Kolo (prazno = sva kola)</label>
+              <label className="label">Rezultati — kolo (prazno = sva)</label>
               <input type="number" min="1" className="field-input" placeholder="npr. 3"
                 value={kolo} onChange={e => setKolo(e.target.value)} />
             </div>
             <div className="sm:col-span-2">
-              <label className="label">Odigrano od – do (prazno = cela sezona)</label>
+              <label className="label">Rezultati — odigrano od – do (prazno = cela sezona)</label>
               <div className="flex flex-wrap items-center gap-2">
                 <input type="date" className="field-input !w-auto flex-1 min-w-[150px]" value={dateFrom}
                   onChange={e => setDateFrom(e.target.value)} aria-label="Od datuma" />
@@ -697,11 +847,64 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
             </div>
           </div>
 
+          {/* 3. Raspored (zakazane) i odložene */}
+          <div className="mt-5 rounded-xl border border-white/10 bg-[#002d63]/30 p-4 space-y-4">
+            <div>
+              <label className="flex items-center gap-2 text-sm text-white cursor-pointer select-none">
+                <input type="checkbox" className="w-4 h-4 accent-[#f5c518]" checked={saRasporedom}
+                  onChange={e => { setSaRasporedom(e.target.checked); zapamtiOpcije({ saRasporedom: e.target.checked }) }} />
+                <span><b>Raspored</b> — zakazane utakmice</span>
+              </label>
+              {saRasporedom && (
+                <div className="mt-3 sm:pl-6">
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="label">Raspored — kolo (prazno = sva)</label>
+                      <input type="number" min="1" className="field-input" placeholder="npr. 4"
+                        value={rKolo} onChange={e => { setRAuto(false); setRKolo(e.target.value) }} />
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="label">Raspored — od – do (prazno = svi datumi)</label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input type="date" className="field-input !w-auto flex-1 min-w-[150px]" value={rFrom}
+                          onChange={e => { setRAuto(false); setRFrom(e.target.value) }} aria-label="Raspored od datuma" />
+                        <span className="text-blue-400">–</span>
+                        <input type="date" className="field-input !w-auto flex-1 min-w-[150px]" value={rTo}
+                          onChange={e => { setRAuto(false); setRTo(e.target.value) }} aria-label="Raspored do datuma" />
+                        <button type="button" onClick={sedamDanaRaspored} className="btn-ghost !px-3 !py-2 !text-xs"
+                          title="Od izabranog datuma 7 dana unapred (bez datuma Od: narednih 7 dana)">
+                          7 dana
+                        </button>
+                        {(rKolo || rFrom || rTo) && (
+                          <button type="button" onClick={() => { setRAuto(false); setRKolo(''); setRFrom(''); setRTo('') }}
+                            className="text-xs text-blue-400 hover:text-red-300 px-1">Očisti</button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-xs text-blue-400">
+                    {rAuto
+                      ? <>Predlog: {opisPredloga}. Možeš da promeniš kolo ili datume.</>
+                      : <button type="button" onClick={() => setRAuto(true)}
+                          className="inline-flex items-center gap-1 text-blue-300 hover:text-[#f5c518] underline underline-offset-2">
+                          <RotateCcw className="w-3 h-3" /> Vrati predlog ({opisPredloga})
+                        </button>}
+                  </p>
+                </div>
+              )}
+            </div>
+            <label className="flex items-center gap-2 text-sm text-white cursor-pointer select-none">
+              <input type="checkbox" className="w-4 h-4 accent-[#f5c518]" checked={saOdlozenim}
+                onChange={e => { setSaOdlozenim(e.target.checked); zapamtiOpcije({ saOdlozenim: e.target.checked }) }} />
+              <span><b>Odložene utakmice</b> — sve iz sezone koje još nisu odigrane</span>
+            </label>
+          </div>
+
           {filterAktivan && (
             <label className="mt-4 flex items-center gap-2 text-sm text-blue-300 cursor-pointer select-none">
               <input type="checkbox" className="w-4 h-4 accent-[#f5c518]" checked={saPraznim}
                 onChange={e => setSaPraznim(e.target.checked)} />
-              Uključi i kategorije bez utakmica u izabranom kolu/periodu (samo tabela)
+              Uključi i kategorije bez ijedne utakmice za bilten (samo tabela)
             </label>
           )}
 
@@ -715,7 +918,7 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
 
           {stale && (
             <p className="mt-3 text-xs text-amber-300">
-              Promenio si kategorije, sezonu, kolo ili period — klikni UČITAJ PODATKE da bi bilten dobio nove podatke.
+              Promenio si kategorije, sezonu, kolo, period ili raspored — klikni UČITAJ PODATKE da bi bilten dobio nove podatke.
             </p>
           )}
 
@@ -735,10 +938,10 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
                 </div>
               </div>
 
-              {/* Kategorije: tabela + rezultati */}
+              {/* Kategorije: tabela, rezultati, raspored, odložene */}
               <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
                 <p className="text-xs text-blue-400">
-                  Kategorija u biltenu: <b className="text-white">{sections.length}</b>. Klikni na naziv da otvoriš tabelu i rezultate.
+                  Kategorija u biltenu: <b className="text-white">{sections.length}</b>. Klikni na naziv da otvoriš i urediš njen deo biltena.
                 </p>
                 {sections.length > 1 && (
                   <div className="flex gap-3 text-xs">
@@ -749,13 +952,22 @@ export default function BilteniTab({ supabase, isReviewer, aktivnaSezona }: any)
               </div>
               {sections.map(renderSection)}
 
-              {sections.length > 1 && (
-                <label className="mb-5 flex items-center gap-2 text-sm text-blue-300 cursor-pointer select-none">
-                  <input type="checkbox" className="w-4 h-4 accent-[#f5c518]" checked={newPage}
-                    onChange={e => { setNewPage(e.target.checked); setDirty(true) }} />
-                  Svaka kategorija počinje na novoj strani
-                </label>
-              )}
+              <div className="mb-5 space-y-2">
+                {sections.length > 1 && (
+                  <label className="flex items-center gap-2 text-sm text-blue-300 cursor-pointer select-none">
+                    <input type="checkbox" className="w-4 h-4 accent-[#f5c518]" checked={newPage}
+                      onChange={e => { setNewPage(e.target.checked); setDirty(true) }} />
+                    Svaka kategorija počinje na novoj strani
+                  </label>
+                )}
+                {imaLicaUBiltenu && (
+                  <label className="flex items-center gap-2 text-sm text-blue-300 cursor-pointer select-none">
+                    <input type="checkbox" className="w-4 h-4 accent-[#f5c518]" checked={showLica}
+                      onChange={e => { setShowLica(e.target.checked); setDirty(true) }} />
+                    Ispod zakazanih i odloženih utakmica prikaži službena lica (sudije, zapisničar, delegat, linijski)
+                  </label>
+                )}
+              </div>
 
               <div className="mb-6">
                 <label className="label">Napomena (opciono — štampa se na dnu biltena)</label>

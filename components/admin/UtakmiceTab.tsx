@@ -1,36 +1,53 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { CATEGORIES, SEASONS } from '@/lib/types'
-import { Plus, Trash2, Save, X, Edit2, AlertTriangle } from 'lucide-react'
+import { Plus, Trash2, Save, X, Edit2, AlertTriangle, Scale } from 'lucide-react'
 import KategorijaFilter, { SVE, groupByCategory, katLabel, useKategorija } from './KategorijaFilter'
 import SetoviUnos from './SetoviUnos'
+import SluzbenaLicaUnos from './SluzbenaLicaUnos'
 import { recalcStandings } from '@/lib/standings'
 import {
   PRAZNO_UKUPNO, formatSetova, prazniSetovi, rezultatIzForme, setoviUFormu,
   type SetDraft, type UkupnoForma,
 } from '@/lib/setovi'
+import {
+  LICE_KLJUCEVI, PRAZNA_LICA, formatLica, imaLica, licaIzUtakmice, licaZaBazu, type Lica,
+} from '@/lib/sluzbenaLica'
 
 const PAGE_SIZE = 25
 
 const bezRezultata = (r: { home_sets: number | null; away_sets: number | null; set_scores: unknown }) =>
   !r.set_scores && !r.home_sets && !r.away_sets
 
-// Upis u tabelu matches. Ako u bazi još nema kolone set_scores (SQL nije pokrenut),
-// utakmica se ipak sačuva (bez setova) i admin dobija uputstvo.
+// Kolone koje postoje tek kad se pokrene SQL iz supabase-izmene-*.sql
+const OPCIONE_KOLONE: { kolone: string[]; sta: string; sql: string }[] = [
+  { kolone: ['set_scores'], sta: 'rezultata po setovima',
+    sql: 'ALTER TABLE matches ADD COLUMN IF NOT EXISTS set_scores JSONB;' },
+  { kolone: LICE_KLJUCEVI, sta: 'službenih lica (sudije, zapisničar, delegat, linijski)',
+    sql: 'KORAK 1 iz fajla supabase-izmene-2026-12.sql (kolone sudija1, sudija2, zapisnicar, delegat, linijski1, linijski2)' },
+]
+
+// Upis u tabelu matches. Ako u bazi još nema neke nove kolone (SQL nije pokrenut),
+// utakmica se ipak sačuva bez tih podataka i admin dobija uputstvo.
 async function upisiUtakmicu(op: (p: any) => PromiseLike<{ error: any }>, payload: any): Promise<string | null> {
-  let { error } = await op(payload)
-  if (error && /set_scores/.test(String(error.message ?? ''))) {
-    const { set_scores, ...bez } = payload
-    ;({ error } = await op(bez))
+  const p = { ...payload }
+  const izostavljeno: typeof OPCIONE_KOLONE = []
+  for (let i = 0; i <= OPCIONE_KOLONE.length; i++) {
+    const { error } = await op(p)
     if (!error) {
-      if (set_scores)
-        alert('Utakmica je sačuvana, ali BEZ rezultata po setovima: u bazi još nema kolone set_scores.\n\n' +
-          'U Supabase SQL Editoru pokreni:\nALTER TABLE matches ADD COLUMN IF NOT EXISTS set_scores JSONB;')
+      if (izostavljeno.length)
+        alert('Utakmica je sačuvana, ali BEZ ' + izostavljeno.map(g => g.sta).join(' i ') +
+          ': u bazi još nema tih kolona.\n\nU Supabase SQL Editoru pokreni:\n' + izostavljeno.map(g => g.sql).join('\n'))
       return null
     }
+    const msg = String(error.message ?? error)
+    const grupa = OPCIONE_KOLONE.find(g => g.kolone.some(k => k in p && msg.includes(k)))
+    if (!grupa) return msg
+    if (grupa.kolone.some(k => p[k] != null && p[k] !== '')) izostavljeno.push(grupa)
+    grupa.kolone.forEach(k => { delete p[k] })
   }
-  return error ? String(error.message ?? error) : null
+  return 'Neuspešan upis u bazu.'
 }
 
 export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktivnaSezona, isReviewer }: any) {
@@ -48,11 +65,21 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
   const [form, setForm] = useState(blank)
   const [formSets, setFormSets] = useState<SetDraft[]>(prazniSetovi())
   const [formUkupno, setFormUkupno] = useState<UkupnoForma>(PRAZNO_UKUPNO)
+  const [formLica, setFormLica] = useState<Lica>(PRAZNA_LICA)
+  const [poslednjaLica, setPoslednjaLica] = useState<Lica | null>(null)
+  const [sudijeImena, setSudijeImena] = useState<string[]>([])
   const [dateDay, setDateDay]     = useState('')
   const [dateMonth, setDateMonth] = useState('')
   const [dateYear, setDateYear]   = useState('')
   const [timeHour, setTimeHour]   = useState('')
   const [timeMin, setTimeMin]     = useState('')
+
+  // Imena iz taba SUDIJE — predlozi pri upisu službenih lica
+  useEffect(() => {
+    supabase.from('sudije').select('ime_prezime').order('ime_prezime')
+      .then(({ data }: any) => setSudijeImena(Array.from(new Set<string>(
+        (data ?? []).map((s: any) => String(s.ime_prezime ?? '').trim()).filter(Boolean)))))
+  }, [supabase])
 
   /* ── timovi po kategoriji ── */
 
@@ -142,6 +169,8 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
       match_date: form.match_date, status: form.status,
     }
     ;(['match_time', 'round', 'redni_broj', 'venue', 'notes'] as const).forEach(k => { if (form[k]) payload[k] = form[k] })
+    // Službena lica: šalju se samo upisana
+    Object.entries(licaZaBazu(formLica)).forEach(([k, v]) => { if (v) payload[k] = v })
     if (showScore) {
       Object.assign(payload, rezultat)
       if (!rezultat.set_scores) delete payload.set_scores
@@ -162,6 +191,9 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
     if (cat !== SVE && cat !== payload.category) setCat(payload.category)
     const opis = `${imeTima(payload.home_team_id, 'Domaćin')} — ${imeTima(payload.away_team_id, 'Gosti')}`
     resetRezultat()
+    // Lica se brišu; dugme „Ista kao na prethodnoj utakmici“ ih vraća jednim klikom
+    if (imaLica(formLica)) setPoslednjaLica(formLica)
+    setFormLica(PRAZNA_LICA)
     setTimeHour(''); setTimeMin('')
     if (sledeca) {
       // Ostaju kategorija, datum, kolo, teren, sezona i status — za brz unos celog kola
@@ -192,6 +224,7 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
   const [editMatch, setEditMatch]     = useState<any>(null)
   const [editSets,  setEditSets]      = useState<SetDraft[]>(prazniSetovi())
   const [editUkupno, setEditUkupno]   = useState<UkupnoForma>(PRAZNO_UKUPNO)
+  const [editLica,  setEditLica]      = useState<Lica>(PRAZNA_LICA)
   const editRef = useRef<HTMLDivElement>(null)
   const [editBusy,  setEditBusy]      = useState(false)
   const [editDateDay, setEditDateDay]     = useState('')
@@ -216,6 +249,7 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
       venue: m.venue ?? '', redni_broj: m.redni_broj ?? '', round: m.round ?? '',
     })
     setEditSets(setoviUFormu(m.set_scores))
+    setEditLica(licaIzUtakmice(m))
     setEditUkupno({
       home_sets: str(m.home_sets), away_sets: str(m.away_sets),
       home_score: str(m.home_score), away_score: str(m.away_score),
@@ -265,6 +299,7 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
       venue:        em.venue      || null,
       redni_broj:   em.redni_broj || null,
       round:        em.round      || null,
+      ...licaZaBazu(editLica),
       ...rezultat,
     }
     const err = await upisiUtakmicu(p => supabase.from('matches').update(p).eq('id', em.id), payload)
@@ -277,6 +312,7 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
       if (r.error) alert('Izmene su sačuvane, ali tabela nije preračunata: ' + r.error)
     }
 
+    if (imaLica(editLica)) setPoslednjaLica(editLica)
     setEditMatch(null); setEditBusy(false); onRefresh()
   }
 
@@ -329,8 +365,11 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
               const st = statusLabel(m.status)
               const setovi = formatSetova(m.set_scores)
               const imaRez = m.status === 'finished' || m.status === 'live'
+              const lica = formatLica(m)
+              const izabrana = editMatch?.id === m.id ? 'bg-blue-900/20' : ''
               return (
-                <tr key={m.id} className={`border-t border-white/5 tr-hover text-sm ${editMatch?.id === m.id ? 'bg-blue-900/20' : ''}`}>
+                <Fragment key={m.id}>
+                <tr className={`border-t border-white/5 tr-hover text-sm ${izabrana}`}>
                   <td className="px-3 py-2.5 text-blue-400 text-xs text-center">{m.round || '—'}</td>
                   <td className="px-3 py-2.5 text-blue-200 font-semibold whitespace-nowrap">{fmtDate(m.match_date)}</td>
                   <td className="px-3 py-2.5 text-blue-200 whitespace-nowrap">{fmtTime(m.match_time) || <span className="text-blue-600">—</span>}</td>
@@ -354,6 +393,16 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
                     </td>
                   )}
                 </tr>
+                {lica && (
+                  <tr className={izabrana}>
+                    <td colSpan={headers.length} className="px-3 pb-2 pt-0 text-[11px] text-blue-400">
+                      <span className="inline-flex items-start gap-1.5">
+                        <Scale className="w-3 h-3 mt-0.5 shrink-0 text-[#f5c518]/70" /> {lica}
+                      </span>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               )
             })}
           </tbody>
@@ -541,6 +590,9 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
               <label className="label">Kolo</label>
               <input type="number" min="1" className="field-input" placeholder="pr. 3" value={form.round} onChange={e => setForm({...form, round: e.target.value})} />
             </div>
+            <div className="sm:col-span-2 md:col-span-3">
+              <SluzbenaLicaUnos value={formLica} onChange={setFormLica} predlozi={sudijeImena} prethodna={poslednjaLica} />
+            </div>
             {showScore && (
               <div className="sm:col-span-2 md:col-span-3">
                 <SetoviUnos
@@ -594,6 +646,11 @@ export default function UtakmiceTab({ matches, teams, supabase, onRefresh, aktiv
                 id => setEditMatch((m: any) => ({ ...m, away_team_id: id })), '— Gosti —')}
               {upozorenjeTima(editMatch.away_team_id, editMatch.category, 'Gost')}
             </div>
+          </div>
+
+          {/* Službena lica */}
+          <div className="mb-4">
+            <SluzbenaLicaUnos value={editLica} onChange={setEditLica} predlozi={sudijeImena} prethodna={poslednjaLica} />
           </div>
 
           {/* Rezultat po setovima */}

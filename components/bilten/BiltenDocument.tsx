@@ -25,35 +25,63 @@ export type MatchRow = {
 
 export type MatchKey = Exclude<keyof MatchRow, 'uid'>
 
-// Jedna kategorija u biltenu: tabela + rezultati
+// Zakazana ili odložena utakmica
+export type ScheduleRow = {
+  uid: string
+  round: string
+  date: string
+  time: string
+  venue: string
+  home: string
+  away: string
+  lica: string // službena lica, npr. "Sudije: A, B · Zapisničar: C · Delegat: D"
+}
+
+export type ScheduleKey = Exclude<keyof ScheduleRow, 'uid'>
+
+// Jedna kategorija u biltenu: tabela, rezultati, raspored i odložene
 export type Section = {
   uid: string
   category: string
   standings: Row[]
-  matches: MatchRow[]
+  matches: MatchRow[]     // rezultati (odigrane)
+  raspored: ScheduleRow[] // zakazane (stari bilteni ih nemaju → [])
+  odlozene: ScheduleRow[] // odložene
 }
 
-// Izbor iz generatora: kategorije, sezona i filter utakmica (kolo i/ili period)
+// Izbor iz generatora
 export type Selection = {
   categories: string[]
   season: string
-  kolo: string
-  dateFrom: string
+  kolo: string      // rezultati: kolo
+  dateFrom: string  // rezultati: period
   dateTo: string
+  saRasporedom: boolean
+  rKolo: string     // raspored: kolo
+  rFrom: string     // raspored: period
+  rTo: string
+  saOdlozenim: boolean
 }
 
 // Snimak biltena — čuva se u koloni `meta` tabele bilteni.
-// v2: više kategorija (sekcije). Stari v1 (jedna kategorija) se pri čitanju pretvara u v2.
+// v2: više kategorija (sekcije). Stari v1 (jedna kategorija) se pri čitanju pretvara u v2;
+// polja za raspored i odložene dodata su kasnije, pa stari snimci dobijaju prazne vrednosti.
 export type Snapshot = {
   v: 2
   season: string
   kolo: string
   dateFrom: string
   dateTo: string
+  saRasporedom: boolean
+  rKolo: string
+  rFrom: string
+  rTo: string
+  saOdlozenim: boolean
   title: string
   note: string
   issued: string
-  newPage: boolean // svaka kategorija na novoj strani
+  newPage: boolean  // svaka kategorija na novoj strani
+  showLica: boolean // službena lica ispod zakazanih/odloženih utakmica
   sections: Section[]
 }
 
@@ -114,11 +142,21 @@ export function fmtPeriod(from?: string | null, to?: string | null) {
   return ''
 }
 
+// Opis rasporeda, npr. "4. kolo" ili "08.11.–14.11.2026."
+export const opisRasporeda = (s: { rKolo: string; rFrom: string; rTo: string }) =>
+  [s.rKolo ? `${s.rKolo}. kolo` : '', fmtPeriod(s.rFrom, s.rTo)].filter(Boolean).join(', ')
+
 // Nazivi kategorija u biltenu, npr. "Seniori, Kadeti"
 export const snapCategories = (s: Snapshot) => s.sections.map(x => catLabel(x.category)).join(', ')
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v))
 const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+
+const toScheduleRow = (x: any, i: number): ScheduleRow => ({
+  uid: str(x?.uid) || `p${i}`,
+  round: str(x?.round), date: str(x?.date), time: str(x?.time), venue: str(x?.venue),
+  home: str(x?.home), away: str(x?.away), lica: str(x?.lica),
+})
 
 function toSection(x: any, i: number): Section {
   return {
@@ -126,6 +164,8 @@ function toSection(x: any, i: number): Section {
     category: str(x?.category),
     standings: arr<Row>(x?.standings),
     matches: arr<MatchRow>(x?.matches),
+    raspored: arr<any>(x?.raspored).map(toScheduleRow),
+    odlozene: arr<any>(x?.odlozene).map(toScheduleRow),
   }
 }
 
@@ -138,8 +178,11 @@ export function parseSnapshot(meta: unknown): Snapshot | null {
       v: 2 as const,
       season: str(s.season), kolo: str(s.kolo),
       dateFrom: str(s.dateFrom), dateTo: str(s.dateTo),
+      saRasporedom: !!s.saRasporedom, rKolo: str(s.rKolo), rFrom: str(s.rFrom), rTo: str(s.rTo),
+      saOdlozenim: !!s.saOdlozenim,
       title: str(s.title), note: str(s.note), issued: str(s.issued),
       newPage: !!s.newPage,
+      showLica: s.showLica !== false,
     }
     // v2 — više kategorija
     if (Array.isArray(s.sections)) return { ...base, sections: s.sections.map(toSection) }
@@ -168,9 +211,47 @@ export function pdfName(s: Snapshot) {
    DOKUMENT (po šablonu index.html, sa logom sajta)
 ══════════════════════════════════════════ */
 
-function SectionView({ sec, kolo }: { sec: Section; kolo: string }) {
+// Zakazane / odložene: red sa utakmicom, a ispod njega službena lica
+function RasporedTable({ rows, showLica }: { rows: ScheduleRow[]; showLica: boolean }) {
+  const imaHalu = rows.some(r => str(r.venue).trim() !== '')
+  const cols = imaHalu ? 6 : 5
+  return (
+    <table className="bp-table bp-raspored">
+      <thead>
+        <tr>
+          <th>Kolo</th><th>Datum</th><th>Vreme</th><th>Domaćin</th><th>Gost</th>
+          {imaHalu && <th>Hala</th>}
+        </tr>
+      </thead>
+      {rows.map((r, i) => {
+        const lica = showLica ? str(r.lica).trim() : ''
+        // Svaka utakmica u svom <tbody>, da red i službena lica ostanu na istoj strani
+        return (
+          <tbody key={r.uid || i} className="bp-par">
+            <tr>
+              <td>{r.round || '—'}</td>
+              <td className="d">{fmtDate(r.date) || '—'}</td>
+              <td className="d">{r.time || '—'}</td>
+              <td className="l">{r.home}</td>
+              <td className="l">{r.away}</td>
+              {imaHalu && <td>{r.venue}</td>}
+            </tr>
+            {lica && (
+              <tr className="lica-red">
+                <td colSpan={cols} className="lica">{lica}</td>
+              </tr>
+            )}
+          </tbody>
+        )
+      })}
+    </table>
+  )
+}
+
+function SectionView({ sec, snap }: { sec: Section; snap: Snapshot }) {
   const cat = catLabel(sec.category)
   const imaSetove = sec.matches.some(m => str(m.sets).trim() !== '')
+  const raspored = opisRasporeda(snap)
   return (
     <>
       <h3>{cat} - Tabela</h3>
@@ -200,7 +281,7 @@ function SectionView({ sec, kolo }: { sec: Section; kolo: string }) {
 
       {sec.matches.length > 0 && (
         <>
-          <h3>{cat} - Rezultati{kolo ? ` (${kolo}. kolo)` : ''}</h3>
+          <h3>{cat} - Rezultati{snap.kolo ? ` (${snap.kolo}. kolo)` : ''}</h3>
           <table className="bp-table">
             <thead>
               <tr>
@@ -223,6 +304,20 @@ function SectionView({ sec, kolo }: { sec: Section; kolo: string }) {
               ))}
             </tbody>
           </table>
+        </>
+      )}
+
+      {sec.raspored.length > 0 && (
+        <>
+          <h3>{cat} - Raspored{raspored ? ` (${raspored})` : ''}</h3>
+          <RasporedTable rows={sec.raspored} showLica={snap.showLica} />
+        </>
+      )}
+
+      {sec.odlozene.length > 0 && (
+        <>
+          <h3>{cat} - Odložene utakmice</h3>
+          <RasporedTable rows={sec.odlozene} showLica={snap.showLica} />
         </>
       )}
     </>
@@ -264,7 +359,7 @@ export function BiltenDocument({ snap }: { snap: Snapshot }) {
     </>
   )
 
-  const sections = snap.sections.map(sec => <SectionView key={sec.uid} sec={sec} kolo={snap.kolo} />)
+  const sections = snap.sections.map(sec => <SectionView key={sec.uid} sec={sec} snap={snap} />)
 
   // Strane: sve redom, ili svaka kategorija na novoj strani
   const pages: ReactNode[][] = snap.newPage && sections.length > 1
@@ -312,6 +407,7 @@ export const BILTEN_DOC_CSS = `
 .bilten-doc .bp-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 0.9rem; }
 .bilten-doc .bp-table thead { display: table-header-group; }
 .bilten-doc .bp-table tr { break-inside: avoid; page-break-inside: avoid; }
+.bilten-doc .bp-table tbody.bp-par { break-inside: avoid; page-break-inside: avoid; }
 .bilten-doc .bp-table th,
 .bilten-doc .bp-table td { border: 1px solid #d1d5db; padding: 8px; text-align: center; }
 .bilten-doc .bp-table th { background-color: #e9ecef; color: #003366; font-weight: bold; white-space: nowrap; }
@@ -320,6 +416,7 @@ export const BILTEN_DOC_CSS = `
 .bilten-doc .bp-table td.res { font-weight: bold; color: #003366; white-space: nowrap; }
 .bilten-doc .bp-table td.sets { font-size: 0.8rem; color: #444; }
 .bilten-doc .bp-table td.empty { color: #777; }
+.bilten-doc .bp-table td.lica { text-align: left; font-size: 0.78rem; color: #444; background: #f6f8fb; padding: 5px 8px; }
 .bilten-doc .bp-note { margin: 0 0 20px; white-space: pre-wrap; font-size: 0.9rem; line-height: 1.5; }
 .bilten-doc .bp-footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 24px; padding-top: 8px; border-top: 1px solid #ddd; font-size: 0.75rem; color: #777; break-inside: avoid; }
 `
