@@ -10,15 +10,12 @@ import Image from 'next/image'
 export default function Navbar() {
   const [mobileOpen,   setMobileOpen]   = useState(false)
   const [timoviOpen,   setTimoviOpen]   = useState(false)
-  const [utakmiceOpen, setUtakmiceOpen] = useState(false)
   const timoviRef   = useRef<HTMLDivElement>(null)
-  const utakmiceRef = useRef<HTMLDivElement>(null)
   const pathname    = usePathname()
 
   useEffect(() => {
     function handler(e: MouseEvent) {
-      if (timoviRef.current   && !timoviRef.current.contains(e.target as Node))   setTimoviOpen(false)
-      if (utakmiceRef.current && !utakmiceRef.current.contains(e.target as Node)) setUtakmiceOpen(false)
+      if (timoviRef.current && !timoviRef.current.contains(e.target as Node)) setTimoviOpen(false)
     }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
@@ -85,24 +82,14 @@ export default function Navbar() {
             POČETNA
           </Link>
 
-          {/* Timovi dropdown */}
+          {/* Kategorije dropdown — stranica kategorije ima tabelu i sve utakmice */}
           <div className="relative" ref={timoviRef}>
-            <button onClick={() => { setTimoviOpen(v => !v); setUtakmiceOpen(false) }}
+            <button onClick={() => setTimoviOpen(v => !v)}
               className={`flex items-center gap-1 px-4 py-2 rounded text-sm font-semibold tracking-wide transition-colors ${isActive('/timovi') ? 'text-[#f5c518]' : 'text-blue-100 hover:text-white hover:bg-white/10'}`}>
-              TABELE
+              KATEGORIJE
               <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${timoviOpen ? 'rotate-180' : ''}`} />
             </button>
             {timoviOpen && <DropdownContent base="/timovi" close={() => setTimoviOpen(false)} />}
-          </div>
-
-          {/* Utakmice dropdown */}
-          <div className="relative" ref={utakmiceRef}>
-            <button onClick={() => { setUtakmiceOpen(v => !v); setTimoviOpen(false) }}
-              className={`flex items-center gap-1 px-4 py-2 rounded text-sm font-semibold tracking-wide transition-colors ${isActive('/utakmice') ? 'text-[#f5c518]' : 'text-blue-100 hover:text-white hover:bg-white/10'}`}>
-              UTAKMICE
-              <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${utakmiceOpen ? 'rotate-180' : ''}`} />
-            </button>
-            {utakmiceOpen && <DropdownContent base="/utakmice" close={() => setUtakmiceOpen(false)} />}
           </div>
 
           {navLink('/mos-info', 'MOS INFO')}
@@ -128,9 +115,9 @@ export default function Navbar() {
           <Link href="/sudije"   onClick={() => setMobileOpen(false)} className="block py-3 text-blue-100 font-semibold border-b border-white/10">Sudije</Link>
           <Link href="/bilteni"  onClick={() => setMobileOpen(false)} className="block py-3 text-blue-100 font-semibold border-b border-white/10">Bilteni</Link>
 
-          {/* Mobile Timovi */}
-          <div className="py-2 border-b border-white/10">
-            <p className="text-[#f5c518] font-display tracking-widest text-xs mb-2">TABELE</p>
+          {/* Mobile Kategorije */}
+          <div className="py-2">
+            <p className="text-[#f5c518] font-display tracking-widest text-xs mb-2">KATEGORIJE</p>
             <Link href="/timovi" onClick={() => setMobileOpen(false)} className="block py-2 pl-3 text-blue-300 hover:text-[#f5c518] text-sm">Sve kategorije</Link>
             <p className="pl-3 pt-2 text-[10px] text-blue-400 tracking-widest">MUŠKARCI</p>
             {CATEGORIES_MUSKI.map(c => (
@@ -140,22 +127,6 @@ export default function Navbar() {
             <p className="pl-3 pt-2 text-[10px] text-pink-300 tracking-widest">ŽENE</p>
             {CATEGORIES_ZENSKE.map(c => (
               <Link key={c.value} href={`/timovi?kategorija=${c.value}`} onClick={() => setMobileOpen(false)}
-                className="block py-2 pl-4 text-pink-200 hover:text-pink-400 text-sm">{c.label}</Link>
-            ))}
-          </div>
-
-          {/* Mobile Utakmice */}
-          <div className="py-2">
-            <p className="text-[#f5c518] font-display tracking-widest text-xs mb-2">UTAKMICE</p>
-            <Link href="/utakmice" onClick={() => setMobileOpen(false)} className="block py-2 pl-3 text-blue-300 hover:text-[#f5c518] text-sm">Sve kategorije</Link>
-            <p className="pl-3 pt-2 text-[10px] text-blue-400 tracking-widest">MUŠKARCI</p>
-            {CATEGORIES_MUSKI.map(c => (
-              <Link key={c.value} href={`/utakmice?kategorija=${c.value}`} onClick={() => setMobileOpen(false)}
-                className="block py-2 pl-4 text-blue-100 hover:text-[#f5c518] text-sm">{c.label}</Link>
-            ))}
-            <p className="pl-3 pt-2 text-[10px] text-pink-300 tracking-widest">ŽENE</p>
-            {CATEGORIES_ZENSKE.map(c => (
-              <Link key={c.value} href={`/utakmice?kategorija=${c.value}`} onClick={() => setMobileOpen(false)}
                 className="block py-2 pl-4 text-pink-200 hover:text-pink-400 text-sm">{c.label}</Link>
             ))}
           </div>
