@@ -373,17 +373,21 @@ export function BiltenDocument({ snap }: { snap: Snapshot }) {
     <>
       {pages.map((content, p) => (
         // Spoljna tabela: thead/tfoot se ponavljaju na svakoj strani i daju gornju/donju marginu
-        <table key={p} className={`bilten-doc${p > 0 ? ' bp-break' : ''}`}>
-          <thead><tr><td><div className="bp-space" /></td></tr></thead>
-          <tfoot><tr><td><div className="bp-space" /></td></tr></tfoot>
-          <tbody>
-            <tr>
-              <td>
-                {content.map((c, i) => <Fragment key={i}>{c}</Fragment>)}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        // Prelom strane je na običnom bloku oko tabele (ne na samoj tabeli) — neki browseri
+        // (npr. Firefox) inače ubace praznu stranu pre novog lista
+        <div key={p} className={`bp-page${p > 0 ? ' bp-break' : ''}`}>
+          <table className="bilten-doc">
+            <thead><tr><td><div className="bp-space" /></td></tr></thead>
+            <tfoot><tr><td><div className="bp-space" /></td></tr></tfoot>
+            <tbody>
+              <tr>
+                <td>
+                  {content.map((c, i) => <Fragment key={i}>{c}</Fragment>)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       ))}
     </>
   )
@@ -397,8 +401,9 @@ export const BILTEN_DOC_CSS = `
 .bilten-doc > tfoot > tr > td,
 .bilten-doc > tbody > tr > td { padding: 0 12mm; border: 0; text-align: left; vertical-align: top; }
 .bilten-doc .bp-space { height: 12mm; }
-.bilten-doc.bp-break { break-before: page; page-break-before: always; }
-@media screen { .bilten-doc.bp-break { border-top: 2px dashed #c9d1dc; } }
+.bp-page { display: block; margin: 0; padding: 0; }
+.bp-page.bp-break { break-before: page; page-break-before: always; }
+@media screen { .bp-page.bp-break { border-top: 2px dashed #c9d1dc; } }
 .bilten-doc .bp-header { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #003366; padding-bottom: 15px; margin-bottom: 20px; }
 .bilten-doc .bp-logo { width: 90px; height: 90px; flex: 0 0 90px; }
 .bilten-doc .bp-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
