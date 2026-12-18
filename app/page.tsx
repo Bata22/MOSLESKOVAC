@@ -82,7 +82,7 @@ export default function Home() {
                     {cat.label.toUpperCase()}
                   </span>
                   <div className="flex items-center gap-1 text-xs text-blue-400 group-hover:text-[#f5c518] transition-colors">
-                    Tabela <ChevronRight className="w-3.5 h-3.5" />
+                    <ChevronRight className="w-4 h-4" />
                   </div>
                 </Link>
               ))}
@@ -105,7 +105,7 @@ export default function Home() {
                     {cat.label.toUpperCase()}
                   </span>
                   <div className="flex items-center gap-1 text-xs text-pink-400 group-hover:text-pink-300 transition-colors">
-                    Tabela <ChevronRight className="w-3.5 h-3.5" />
+                    <ChevronRight className="w-4 h-4" />
                   </div>
                 </Link>
               ))}

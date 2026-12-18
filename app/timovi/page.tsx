@@ -1,12 +1,15 @@
 import { Suspense } from 'react'
 import Navbar from '@/components/Navbar'
 import StandingsTable from '@/components/StandingsTable'
-import MatchCard from '@/components/MatchCard'
+import UtakmiceSekcija from '@/components/UtakmiceSekcija'
 import CategoryFilter from '@/components/CategoryFilter'
 import SeasonSelect from '@/components/SeasonSelect'
 import { Category, CATEGORIES, CATEGORIES_MUSKI, CATEGORIES_ZENSKE, SEASONS, isZenska } from '@/lib/types'
 import { createClient } from '@/lib/supabase/server'
-import { Trophy, Calendar } from 'lucide-react'
+import { Trophy, Calendar, CalendarClock, CalendarX, Hourglass, ListChecks, Radio } from 'lucide-react'
+
+// Stranica kategorije: tabela + sve utakmice kategorije (zakazane, rezultati, odložene).
+// Bez izabrane kategorije prikazuju se samo tabele svih kategorija.
 
 interface Props {
   searchParams: { kategorija?: Category; sezona?: string }
@@ -26,6 +29,9 @@ function sortStandings(rows: any[]): any[] {
   }).map((r, i) => ({ ...r, position: i + 1 }))
 }
 
+// Današnji datum po beogradskom vremenu (YYYY-MM-DD)
+const danas = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Belgrade' }).format(new Date())
+
 async function fetchStandings(category?: Category, season = SEASONS[0]) {
   const supabase = createClient()
   let q = supabase.from('standings').select('*, team:teams(*)').eq('season', season)
@@ -35,19 +41,16 @@ async function fetchStandings(category?: Category, season = SEASONS[0]) {
   return data ?? []
 }
 
-async function fetchUpcoming(category?: Category, season = SEASONS[0]) {
+// Sve utakmice kategorije u sezoni, po datumu i vremenu
+async function fetchMatches(category: Category, season = SEASONS[0]) {
   const supabase = createClient()
-  const today = new Date().toISOString().split('T')[0]
-  let q = supabase
+  const { data, error } = await supabase
     .from('matches')
     .select('*, home_team:teams!matches_home_team_id_fkey(*), away_team:teams!matches_away_team_id_fkey(*)')
     .eq('season', season)
-    .in('status', ['scheduled', 'postponed'])
-    .gte('match_date', today)
+    .eq('category', category)
     .order('match_date', { ascending: true })
     .order('match_time', { ascending: true })
-  if (category) q = q.eq('category', category)
-  const { data, error } = await q
   if (error) { console.error(error); return [] }
   return data ?? []
 }
@@ -56,9 +59,9 @@ export default async function TimoviPage({ searchParams }: Props) {
   const category = searchParams.kategorija
   const season   = searchParams.sezona ?? SEASONS[0]
 
-  const [rawAll, upcoming] = await Promise.all([
+  const [rawAll, matches] = await Promise.all([
     fetchStandings(category, season),
-    fetchUpcoming(category, season),
+    category ? fetchMatches(category, season) : Promise.resolve([] as any[]),
   ])
 
   function groupAndSort(rows: any[], catList: { value: Category }[]) {
@@ -74,6 +77,27 @@ export default async function TimoviPage({ searchParams }: Props) {
   const allSorted = category ? sortStandings(rawAll) : []
   const catLabel  = category ? CATEGORIES.find(c => c.value === category)?.label : null
   const zenski    = category ? isZenska(category) : false
+  const akcent    = zenski ? '#f9a8d4' : '#f5c518'
+
+  // Utakmice po grupama — svaka utakmica je u tačno jednoj grupi
+  const dan = danas()
+  const ikona = 'w-5 h-5'
+  const grupe = [
+    { id: 'uzivo', kratko: 'Uživo', naslov: 'UŽIVO', boja: '#f87171', ikona: <Radio className={ikona} />,
+      utakmice: matches.filter((m: any) => m.status === 'live') },
+    { id: 'zakazane', kratko: 'Zakazane', naslov: 'ZAKAZANE UTAKMICE', boja: akcent, ikona: <CalendarClock className={ikona} />,
+      utakmice: matches.filter((m: any) => m.status === 'scheduled' && (!m.match_date || m.match_date >= dan)) },
+    // Zakazane u prošlosti, a rezultat još nije upisan
+    { id: 'ceka-rezultat', kratko: 'Čeka se rezultat', naslov: 'ČEKA SE REZULTAT', boja: '#fbbf24', ikona: <Hourglass className={ikona} />,
+      utakmice: matches.filter((m: any) => m.status === 'scheduled' && m.match_date && m.match_date < dan) },
+    { id: 'rezultati', kratko: 'Rezultati', naslov: 'REZULTATI', boja: '#ffffff', ikona: <ListChecks className={ikona} />,
+      utakmice: matches.filter((m: any) => m.status === 'finished').reverse() }, // najnoviji prvi
+    { id: 'odlozene', kratko: 'Odložene', naslov: 'ODLOŽENE UTAKMICE', boja: '#facc15', ikona: <CalendarX className={ikona} />,
+      utakmice: matches.filter((m: any) => m.status === 'postponed') },
+  ]
+  const neprazne = grupe.filter(g => g.utakmice.length > 0)
+
+  const chip = 'px-3 py-1.5 rounded-lg glass text-xs font-semibold text-blue-200 hover:text-white hover:border-[#f5c518]/50 transition-colors'
 
   return (
     <div className="min-h-screen">
@@ -81,9 +105,9 @@ export default async function TimoviPage({ searchParams }: Props) {
 
       <div className={`border-b border-[#f5c518]/20 ${zenski ? 'bg-gradient-to-r from-[#3a0a20] to-[#6b1a3a]' : 'bg-gradient-to-r from-[#002d63] to-[#003f8a]'}`}>
         <div className="max-w-7xl mx-auto px-4 py-10">
-          <div className="flex items-center gap-2 mb-2">
-            <Trophy className="w-5 h-5" style={{ color: zenski ? '#f9a8d4' : '#f5c518' }} />
-            <span className="font-display tracking-widest text-sm" style={{ color: zenski ? '#f9a8d4' : '#f5c518' }}>TABELA LIGA</span>
+          <div className="flex items-center gap-2 mb-2" style={{ color: akcent }}>
+            <Trophy className="w-5 h-5" />
+            <span className="font-display tracking-widest text-sm">{category ? 'TABELA I UTAKMICE' : 'TABELE LIGA'}</span>
           </div>
           <h1 className="font-display text-5xl text-white tracking-wider">
             {catLabel ? catLabel.toUpperCase() : 'SVE KATEGORIJE'}
@@ -105,36 +129,39 @@ export default async function TimoviPage({ searchParams }: Props) {
           </div>
         </div>
 
-        {/* Odabrana kategorija */}
+        {/* Odabrana kategorija: tabela + sve utakmice */}
         {category ? (
           <>
-            <StandingsTable standings={allSorted} />
-
-            {/* Predstojeće utakmice */}
-            {upcoming.length > 0 && (
-              <div className="mt-12">
-                <div className="flex items-center gap-3 mb-5">
-                  <Calendar className="w-5 h-5" style={{ color: zenski ? '#f9a8d4' : '#f5c518' }} />
-                  <h2 className="font-display text-2xl tracking-widest" style={{ color: zenski ? '#f9a8d4' : '#f5c518' }}>
-                    PREDSTOJEĆE UTAKMICE
-                  </h2>
-                  <span className="text-xs text-blue-400 bg-[#003f8a]/30 px-2 py-0.5 rounded">{upcoming.length}</span>
-                </div>
-                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {upcoming.map((m: any) => <MatchCard key={m.id} match={m} />)}
-                </div>
-              </div>
+            {neprazne.length > 0 && (
+              <nav aria-label="Delovi stranice" className="flex flex-wrap gap-2 mb-6">
+                <a href="#tabela" className={chip}>Tabela</a>
+                {neprazne.map(g => (
+                  <a key={g.id} href={`#${g.id}`} className={chip}>{g.kratko} ({g.utakmice.length})</a>
+                ))}
+              </nav>
             )}
 
-            {upcoming.length === 0 && (
+            <section id="tabela" className="scroll-mt-24">
+              <StandingsTable standings={allSorted} />
+            </section>
+
+            {grupe.map(g => (
+              <UtakmiceSekcija key={g.id} id={g.id} naslov={g.naslov} ikona={g.ikona} boja={g.boja} utakmice={g.utakmice} />
+            ))}
+
+            {matches.length === 0 && (
               <div className="mt-10 glass rounded-2xl p-8 text-center">
-                <Calendar className="w-10 h-10 mx-auto mb-3 opacity-30" style={{ color: zenski ? '#f9a8d4' : '#f5c518' }} />
-                <p className="text-blue-400 text-sm">Nema predstojecih utakmica za ovu kategoriju.</p>
+                <Calendar className="w-10 h-10 mx-auto mb-3 opacity-30" style={{ color: akcent }} />
+                <p className="text-blue-400 text-sm">Još nema utakmica za ovu kategoriju u sezoni {season}.</p>
               </div>
             )}
           </>
         ) : (
           /* Sve kategorije — dve sekcije */
+          <>
+          <p className="-mt-2 mb-10 text-sm text-blue-300">
+            Izaberi kategoriju da vidiš njenu tabelu i sve utakmice: zakazane, rezultate i odložene.
+          </p>
           <div className="space-y-16">
             <div>
               <div className="flex items-center gap-4 mb-6">
@@ -167,6 +194,7 @@ export default async function TimoviPage({ searchParams }: Props) {
               </div>
             </div>
           </div>
+          </>
         )}
       </div>
     </div>

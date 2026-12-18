@@ -344,43 +344,50 @@ export function BiltenDocument({ snap }: { snap: Snapshot }) {
     </div>
   )
 
-  const end = (
-    <>
-      {snap.note && (
-        <>
-          <h3>Napomena</h3>
-          <p className="bp-note">{snap.note}</p>
-        </>
-      )}
-      <div className="bp-footer">
-        <span>Leskovac, {fmtIssued(snap.issued)}</span>
-        <span>Međuokružni odbojkaški savez Leskovac · mosleskovac.vercel.app</span>
-      </div>
-    </>
+  const footer = (
+    <div className="bp-footer">
+      <span>Leskovac, {fmtIssued(snap.issued)}</span>
+      <span>Međuokružni odbojkaški savez Leskovac · mosleskovac.vercel.app</span>
+    </div>
   )
 
   const sections = snap.sections.map(sec => <SectionView key={sec.uid} sec={sec} snap={snap} />)
 
   // Strane: sve redom, ili svaka kategorija na novoj strani
   const pages: ReactNode[][] = snap.newPage && sections.length > 1
-    ? sections.map((s, i) => [i === 0 ? header : null, s, i === sections.length - 1 ? end : null])
-    : [[header, ...sections, end]]
+    ? sections.map((s, i) => [i === 0 ? header : null, s])
+    : [[header, ...sections]]
+
+  // Napomena uvek ide na novi list (sa potpisom na kraju), da se ne deli između dve strane
+  if (snap.note) {
+    pages.push([
+      <h3 key="nh" className="bp-note-h">Napomena</h3>,
+      <p key="np" className="bp-note">{snap.note}</p>,
+      footer,
+    ])
+  } else {
+    pages[pages.length - 1].push(footer)
+  }
 
   return (
     <>
       {pages.map((content, p) => (
         // Spoljna tabela: thead/tfoot se ponavljaju na svakoj strani i daju gornju/donju marginu
-        <table key={p} className={`bilten-doc${p > 0 ? ' bp-break' : ''}`}>
-          <thead><tr><td><div className="bp-space" /></td></tr></thead>
-          <tfoot><tr><td><div className="bp-space" /></td></tr></tfoot>
-          <tbody>
-            <tr>
-              <td>
-                {content.map((c, i) => <Fragment key={i}>{c}</Fragment>)}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        // Prelom strane je na običnom bloku oko tabele (ne na samoj tabeli) — neki browseri
+        // (npr. Firefox) inače ubace praznu stranu pre novog lista
+        <div key={p} className={`bp-page${p > 0 ? ' bp-break' : ''}`}>
+          <table className="bilten-doc">
+            <thead><tr><td><div className="bp-space" /></td></tr></thead>
+            <tfoot><tr><td><div className="bp-space" /></td></tr></tfoot>
+            <tbody>
+              <tr>
+                <td>
+                  {content.map((c, i) => <Fragment key={i}>{c}</Fragment>)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       ))}
     </>
   )
@@ -394,8 +401,9 @@ export const BILTEN_DOC_CSS = `
 .bilten-doc > tfoot > tr > td,
 .bilten-doc > tbody > tr > td { padding: 0 12mm; border: 0; text-align: left; vertical-align: top; }
 .bilten-doc .bp-space { height: 12mm; }
-.bilten-doc.bp-break { break-before: page; page-break-before: always; }
-@media screen { .bilten-doc.bp-break { border-top: 2px dashed #c9d1dc; } }
+.bp-page { display: block; margin: 0; padding: 0; }
+.bp-page.bp-break { break-before: page; page-break-before: always; }
+@media screen { .bp-page.bp-break { border-top: 2px dashed #c9d1dc; } }
 .bilten-doc .bp-header { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #003366; padding-bottom: 15px; margin-bottom: 20px; }
 .bilten-doc .bp-logo { width: 90px; height: 90px; flex: 0 0 90px; }
 .bilten-doc .bp-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -403,6 +411,7 @@ export const BILTEN_DOC_CSS = `
 .bilten-doc .bp-title h1 { margin: 0; font-size: 1.4rem; font-weight: bold; color: #003366; text-transform: uppercase; }
 .bilten-doc .bp-title h2 { margin: 5px 0 0; font-size: 1.1rem; font-weight: bold; color: #555; }
 .bilten-doc .bp-title p { margin: 6px 0 0; font-size: 0.9rem; color: #555; }
+.bilten-doc h3.bp-note-h { margin-top: 0; }
 .bilten-doc h3 { margin: 18px 0 10px; padding-bottom: 5px; border-bottom: 2px solid #ddd; color: #003366; font-size: 1.17em; font-weight: bold; break-after: avoid; page-break-after: avoid; }
 .bilten-doc .bp-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 0.9rem; }
 .bilten-doc .bp-table thead { display: table-header-group; }
